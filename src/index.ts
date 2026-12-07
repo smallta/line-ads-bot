@@ -281,21 +281,27 @@ app.listen(config.port, () => {
   console.log(`⏰ 週報自動推播：每週一 10:00 (Asia/Taipei)`);
   console.log(`=======================================================`);
 
-  // 🌟 伺服器自主保活心跳（每 10 分鐘對外發送一次 public ping，重置 Render 15 分鐘休眠倒數）
-  const publicUrl = process.env.RENDER_EXTERNAL_URL || 'https://line-ads-bot-xrz5.onrender.com';
-  const sendHeartbeat = () => {
-    fetch(`${publicUrl}/ping`)
-      .then((res) => {
-        if (res.ok) {
-          console.log(`💓 [KeepAlive] 自主心跳成功 (${publicUrl}/ping)，維持伺服器常駐！`);
-        }
-      })
-      .catch((err) => {
-        console.warn('⚠️ [KeepAlive] 自主心跳連線失敗:', err.message);
-      });
-  };
+  // 🌟 伺服器自主保活心跳（預設關閉以避免耗盡 Render 750h/月 免費額度）
+  // 新策略：改由外部 cron-job.org 定點 pre-wake (晨報/bleed/晚報/週報前 5 分鐘)
+  // 如需恢復 24/7 保活，設 ENABLE_SELF_PING=true
+  if (process.env.ENABLE_SELF_PING === 'true') {
+    const publicUrl = process.env.RENDER_EXTERNAL_URL || 'https://line-ads-bot-xrz5.onrender.com';
+    const sendHeartbeat = () => {
+      fetch(`${publicUrl}/ping`)
+        .then((res) => {
+          if (res.ok) {
+            console.log(`💓 [KeepAlive] 自主心跳成功 (${publicUrl}/ping)，維持伺服器常駐！`);
+          }
+        })
+        .catch((err) => {
+          console.warn('⚠️ [KeepAlive] 自主心跳連線失敗:', err.message);
+        });
+    };
 
-  // 啟動 30 秒後初次心跳，隨後每 10 分鐘定期心跳
-  setTimeout(sendHeartbeat, 30 * 1000);
-  setInterval(sendHeartbeat, 10 * 60 * 1000);
+    setTimeout(sendHeartbeat, 30 * 1000);
+    setInterval(sendHeartbeat, 10 * 60 * 1000);
+    console.log(`💓 [KeepAlive] 自主心跳已啟用 (每 10 分鐘)`);
+  } else {
+    console.log(`💤 [KeepAlive] 自主心跳已停用；依賴外部 cron-job.org pre-wake`);
+  }
 });
