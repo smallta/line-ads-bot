@@ -72,6 +72,7 @@ export async function pushMorningBrief(options: { force?: boolean; account?: str
     console.log(`🚀 正在產出目標帳號 [${targetAccountInputs.join(', ')}] 的每日成效晨報...`);
 
     let pushedCount = 0;
+    let authErrorCount = 0;  // 12/24 M4: Meta API auth 失敗帳號數（區分 api_fail vs no_spend）
 
     for (const accInput of targetAccountInputs) {
       try {
@@ -85,6 +86,14 @@ export async function pushMorningBrief(options: { force?: boolean; account?: str
         const cleanedPayload = await generateCleanedDiagnosticReport({
           account: targetId,
         });
+
+        // 12/24 M4: 先檢 auth_error flag（pipelineReport 若遇 OAuthException 會 bubble up）
+        // 區分「真的 $0」vs「API 掛了讀 0」—— 根因 2 修補
+        if (cleanedPayload.auth_error) {
+          console.error(`🔐 【${targetName}】Meta API auth 失敗，疑似 token 過期：${cleanedPayload.error_detail}`);
+          authErrorCount++;
+          continue;
+        }
 
         // 🌟 防轟炸鐵則：若昨日無花費 ($0)，自動靜默略過，不騷擾管理員
         if (cleanedPayload.today_metrics.ad_spend === 0) {
@@ -153,12 +162,38 @@ export async function pushMorningBrief(options: { force?: boolean; account?: str
     }
 
     if (pushedCount === 0) {
-      console.log('ℹ️ 所有指定核心帳號昨日均無投遞花費 ($0)，今日無須發送推播。');
+      console.log('ℹ️ 所有指定核心帳號昨日均無投遞花費 ($0) 或 API 失敗，今日無須發送推播。');
+      // 🚨 12/17 incident fix: 不寫鎖，避免 token 失效時長期靜默（鎖寫下去明日 cron 會直接 skip）
+      // 推 admin 警告讓人可查 token health
+      try {
+        // 12/24 M4: 根據 authErrorCount 區分 api_fail vs no_spend，提示訊息更精準
+        const allAuthErr = authErrorCount === targetAccountInputs.length && authErrorCount > 0;
+        const someAuthErr = authErrorCount > 0 && !allAuthErr;
+        let alertMsg: string;
+        if (allAuthErr) {
+          alertMsg = `🚨 Meta Token 可能過期！\n${todayStr} 全部 ${authErrorCount} 核心帳號 OAuth auth 失敗 (非 $0 零投遞)。\n\n**立即動作**：\n1. 執行 scripts\\validate-meta-token.ps1 檢查 token health\n2. 到 Business Settings > System Users 重發 token\n3. 更新 Render env METAS_ACCESS_TOKEN\n\n本次不寫鎖，下次 cron 會自動重試。`;
+        } else if (someAuthErr) {
+          alertMsg = `⚠️ 部分帳號 API 失敗\n${todayStr} 掃完 ${targetAccountInputs.length} 核心帳號：${authErrorCount} 支 auth 失敗、其餘 ad_spend=$0。\n\n可能原因：\n1. 失敗帳號：token 對該 account 權限變動（執行 validate-meta-token.ps1 檢查）\n2. 其他帳號：真的沒投遞\n\n本次不寫鎖，下次 cron 會自動重試。`;
+        } else {
+          alertMsg = `ℹ️ 晨報靜默警告\n${todayStr} 掃完 ${targetAccountInputs.length} 核心帳號，全部 ad_spend=$0（API 均正常）。\n\n可能原因：\n1. 真的沒投遞（週末/假期）\n2. 帳號暫停或預算用盡\n\n本次不寫鎖，下次 cron 會自動重試。`;
+        }
+        for (const adminId of adminIds) {
+          await lineClient.pushMessage({
+            to: adminId,
+            messages: [{ type: 'text', text: alertMsg }],
+          });
+        }
+        console.log('📤 已推播靜默警告至 admin LINE');
+      } catch (pushErr: any) {
+        console.error('Admin alert push 失敗:', pushErr.message);
+      }
+      // 不 record lock，讓下次 cron 可重試
+      console.warn(`\n⚠️ pushedCount=0，不寫鎖（12/17 incident fix）。`);
+    } else {
+      lastMorningBriefTimestamp = Date.now();
+      recordMorningBriefPushed();
+      console.log(`\n✅ 每日晨報核心帳號巡檢全部完成！共推播 ${pushedCount} 個有花費之帳號。`);
     }
-
-    lastMorningBriefTimestamp = Date.now();
-    recordMorningBriefPushed();
-    console.log(`\n✅ 每日晨報核心帳號巡檢全部完成！共推播 ${pushedCount} 個有花費之帳號。`);
   } catch (err: any) {
     console.error('❌ 推播過程發生錯誤：', err.message);
     throw err;

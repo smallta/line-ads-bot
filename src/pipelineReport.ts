@@ -6,6 +6,11 @@ export interface DiagnosticReportPayload {
   report_date: string;
   industry: IndustryType;
   target_roas: number;
+  // 12/24 M4: Meta API auth 失敗時 (OAuthException / #200 / permission denied)
+  // pipelineReport 回 payload with auth_error=true + all-zero metrics
+  // 消費者（pushMorningBrief）必須檢這 flag 區分「真的 $0」vs「API 掛了」
+  auth_error?: boolean;
+  error_detail?: string;
   today_metrics: {
     ad_spend: number;
     revenue: number;
@@ -141,36 +146,75 @@ export async function generateCleanedDiagnosticReport(options: {
   const fields =
     'campaign_id,campaign_name,date_start,date_stop,spend,impressions,clicks,frequency,actions,action_values';
 
-  const [accTodayRes, accBaseRes, campTodayRes, campBaseRes, campMetaRes] = await Promise.all([
-    MetaService.request<{ data: any[] }>(`/${accountId}/insights`, {
-      level: 'account',
-      fields,
-      time_range: JSON.stringify({ since: reportDate, until: reportDate }),
-    }),
-    MetaService.request<{ data: any[] }>(`/${accountId}/insights`, {
-      level: 'account',
-      fields,
-      time_range: JSON.stringify({ since: baseStart, until: baseEnd }),
-      time_increment: 1,
-    }),
-    MetaService.request<{ data: any[] }>(`/${accountId}/insights`, {
-      level: 'campaign',
-      fields,
-      time_range: JSON.stringify({ since: reportDate, until: reportDate }),
-      limit: 500,
-    }),
-    MetaService.request<{ data: any[] }>(`/${accountId}/insights`, {
-      level: 'campaign',
-      fields,
-      time_range: JSON.stringify({ since: baseStart, until: baseEnd }),
-      limit: 500,
-    }),
-    MetaService.request<{ data: any[] }>(`/${accountId}/campaigns`, {
-      fields:
-        'id,name,daily_budget,lifetime_budget,budget_remaining,start_time,stop_time,adsets{daily_budget,lifetime_budget,budget_remaining,start_time,stop_time}',
-      limit: 200,
-    }).catch(() => ({ data: [] })),
-  ]);
+  // 12/24 M4: try/catch Promise.all 偵測 auth 失敗；若 token expired / OAuth 錯誤 → 回帶 auth_error flag 的空 payload
+  // 根因 2 修補：原本 pipelineReport throw → pushMorningBrief catch 只 console.error，silent fail 進無限循環
+  let accTodayRes: { data: any[] },
+      accBaseRes: { data: any[] },
+      campTodayRes: { data: any[] },
+      campBaseRes: { data: any[] },
+      campMetaRes: { data: any[] };
+  try {
+    [accTodayRes, accBaseRes, campTodayRes, campBaseRes, campMetaRes] = await Promise.all([
+      MetaService.request<{ data: any[] }>(`/${accountId}/insights`, {
+        level: 'account',
+        fields,
+        time_range: JSON.stringify({ since: reportDate, until: reportDate }),
+      }),
+      MetaService.request<{ data: any[] }>(`/${accountId}/insights`, {
+        level: 'account',
+        fields,
+        time_range: JSON.stringify({ since: baseStart, until: baseEnd }),
+        time_increment: 1,
+      }),
+      MetaService.request<{ data: any[] }>(`/${accountId}/insights`, {
+        level: 'campaign',
+        fields,
+        time_range: JSON.stringify({ since: reportDate, until: reportDate }),
+        limit: 500,
+      }),
+      MetaService.request<{ data: any[] }>(`/${accountId}/insights`, {
+        level: 'campaign',
+        fields,
+        time_range: JSON.stringify({ since: baseStart, until: baseEnd }),
+        limit: 500,
+      }),
+      MetaService.request<{ data: any[] }>(`/${accountId}/campaigns`, {
+        fields:
+          'id,name,daily_budget,lifetime_budget,budget_remaining,start_time,stop_time,adsets{daily_budget,lifetime_budget,budget_remaining,start_time,stop_time}',
+        limit: 200,
+      }).catch(() => ({ data: [] })),
+    ]);
+  } catch (err: any) {
+    const msg = String(err?.message || '');
+    const isAuthErr =
+      msg.includes('#200') ||
+      msg.includes('OAuthException') ||
+      msg.includes('permission') ||
+      msg.includes('ads_management') ||
+      msg.includes('expired') ||
+      msg.includes('Invalid OAuth') ||
+      msg.includes('access');
+    if (isAuthErr) {
+      console.error(`🔐 [pipelineReport] auth 失敗 (${accountId}): ${msg.slice(0, 200)}`);
+      const zeros = {
+        ad_spend: 0, revenue: 0, roas: 0, cpm: 0, cpc: 0, clicks: 0, ctr: 0, cvr: 0,
+        purchases: 0, cpa: 0, aov: 0, cart_adds: 0, checkout_initiated: 0,
+        messaging_conversations: 0, cost_per_messaging: 0, leads: 0,
+      };
+      const industryEarly = getAccountIndustry(accountId);
+      return {
+        report_date: reportDate,
+        industry: industryEarly,
+        target_roas: targetRoas,
+        auth_error: true,
+        error_detail: msg.slice(0, 200),
+        today_metrics: zeros,
+        baseline_7d_avg: { roas: 0, cpm: 0, cpc: 0, ctr: 0, cvr: 0, cpa: 0, aov: 0 },
+        campaign_breakdown: [],
+      } as DiagnosticReportPayload;
+    }
+    throw err; // 非 auth error 繼續拋
+  }
 
   const calcRow = (row: any) => {
     if (!row) {

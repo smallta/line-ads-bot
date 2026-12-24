@@ -35,7 +35,27 @@ export interface AccountMeta {
   industry: IndustryType;
 }
 
-export const KNOWN_ACCOUNTS: Record<string, AccountMeta> = {
+// 12/24 M5: ACCOUNT_CONFIGS_JSON env override — set env var to merge/replace entries from DEFAULT_KNOWN_ACCOUNTS
+// Format: JSON string of Record<alias, AccountMeta>, e.g.
+//   ACCOUNT_CONFIGS_JSON='{"測試品牌":{"id":"act_123","name":"測試品牌","currency":"TWD","industry":"ecom_fastfashion"}}'
+// 若 alias 已存在於 DEFAULT_KNOWN_ACCOUNTS，env 的會覆蓋 default（spread 順序）。
+// Future TODO: 把 DEFAULT_KNOWN_ACCOUNTS 搬空，全走 env（但要同步改 accountManager.ts L144-164 的 hardcoded act_id fallback）。
+function loadAccountConfigsFromEnv(): Record<string, AccountMeta> {
+  const raw = process.env.ACCOUNT_CONFIGS_JSON;
+  if (!raw) return {};
+  try {
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return parsed as Record<string, AccountMeta>;
+    }
+    console.warn('[config] ACCOUNT_CONFIGS_JSON parsed but not an object, ignoring');
+  } catch (e: any) {
+    console.warn('[config] ACCOUNT_CONFIGS_JSON parse failed:', e?.message);
+  }
+  return {};
+}
+
+const DEFAULT_KNOWN_ACCOUNTS: Record<string, AccountMeta> = {
   '一起夢想': { id: 'act_4000297516716904', name: '一起夢想', currency: 'USD', industry: 'b2b_services' },
   '微型社福': { id: 'act_3766578603469957', name: '微型社福', currency: 'USD', industry: 'b2b_services' },
   'DR.WU': { id: 'act_6666271896827259', name: 'DR. Wu (Transparency)', currency: 'TWD', industry: 'ecom_fastfashion' },
@@ -59,6 +79,12 @@ export const KNOWN_ACCOUNTS: Record<string, AccountMeta> = {
   '心靈保健': { id: 'act_379347667227517', name: '【美妝保養】【心靈保健】', currency: 'TWD', industry: 'online_courses' },
   '悅姿醫美': { id: 'act_838676849052863', name: '悅姿醫美診所', currency: 'TWD', industry: 'medical_aesthetics' },
   '悅姿': { id: 'act_838676849052863', name: '悅姿醫美診所', currency: 'TWD', industry: 'medical_aesthetics' },
+};
+
+// 12/24 M5: merge env override into default（env 優先，覆蓋同 alias）
+export const KNOWN_ACCOUNTS: Record<string, AccountMeta> = {
+  ...DEFAULT_KNOWN_ACCOUNTS,
+  ...loadAccountConfigsFromEnv(),
 };
 
 export function getAccountIndustry(accountInput?: string): IndustryType {

@@ -101,7 +101,7 @@ export class AccountManager {
     const cleanLower = clean.toLowerCase();
     const cleanDigits = clean.replace(/[^0-9]/g, '');
 
-    // 1. 純數字 ID 或 act_ 前綴精準比對 (如 4000297516716904 或 act_4000297516716904)
+    // 1. 純數字 ID 或 act_ 前綴精準比對 (如 act_XXXXXXXXXXXXXXXX)
     if (cleanDigits.length >= 6) {
       const targetId = clean.startsWith('act_') ? clean : `act_${cleanDigits}`;
       const found = accounts.find((a) => a.id === targetId || a.id.replace('act_', '') === cleanDigits);
@@ -140,27 +140,32 @@ export class AccountManager {
     }
 
     // 4. 特殊別名與常見口語對映
+    // 12/24 M5b: 從硬寫 act_id 改用 KNOWN_ACCOUNTS alias lookup（data-driven）
+    // 目的：
+    //   (a) 不再把 8 個 act_id 進 git（git 洩漏源清理）
+    //   (b) 當 config.ts 的 KNOWN_ACCOUNTS 被 ACCOUNT_CONFIGS_JSON env 覆蓋時，這裡會自動跟著指到新 id（原本 bug：env 改了這裡沒改）
+    // Pattern 順序重要：specific match（含副詞）要在 general 前面
     if (!match) {
-      if (cleanLower.includes('drwu') || cleanLower.includes('dr.wu') || cleanLower.includes('達爾膚')) {
-        match = cleanLower.includes('蝦皮') || cleanLower.includes('cpas')
-          ? accounts.find((a) => a.id === 'act_436752879347374')
-          : accounts.find((a) => a.id === 'act_6666271896827259');
-      } else if (cleanLower.includes('科懋')) {
-        match = cleanLower.includes('pchome')
-          ? accounts.find((a) => a.id === 'act_4062385184016497')
-          : accounts.find((a) => a.id === 'act_1254249735550297');
-      } else if (cleanLower.includes('頌缽')) {
-        match = cleanLower.includes('new')
-          ? accounts.find((a) => a.id === 'act_436074055910653')
-          : accounts.find((a) => a.id === 'act_296133962362410');
-      } else if (cleanLower.includes('生活') || cleanLower.includes('公益國際')) {
-        match = accounts.find((a) => a.id === 'act_755500688734546');
-      } else if (cleanLower.includes('生鮮') || cleanLower.includes('美食') || cleanLower === '醫美' || cleanLower.includes('生鮮醫美')) {
-        match = accounts.find((a) => a.id === 'act_173149270766368');
-      } else if (cleanLower.includes('美妝') || cleanLower.includes('心靈')) {
-        match = accounts.find((a) => a.id === 'act_379347667227517');
-      } else if (cleanLower.includes('悅姿')) {
-        match = accounts.find((a) => a.id === 'act_838676849052863');
+      const FUZZY_PATTERNS: Array<{ match: (s: string) => boolean; alias: string }> = [
+        { match: (s) => (s.includes('drwu') || s.includes('dr.wu') || s.includes('達爾膚')) && (s.includes('蝦皮') || s.includes('cpas')), alias: 'DR.WU 蝦皮' },
+        { match: (s) => s.includes('drwu') || s.includes('dr.wu') || s.includes('達爾膚'), alias: 'DR.WU' },
+        { match: (s) => s.includes('科懋') && s.includes('pchome'), alias: '科懋 PChome' },
+        { match: (s) => s.includes('科懋'), alias: '科懋' },
+        { match: (s) => s.includes('頌缽') && s.includes('new'), alias: '頌缽 new' },
+        { match: (s) => s.includes('頌缽'), alias: '蔚然頌缽' },
+        { match: (s) => s.includes('生活') || s.includes('公益國際'), alias: '生活用品' },
+        { match: (s) => s.includes('生鮮') || s.includes('美食') || s === '醫美' || s.includes('生鮮醫美'), alias: '生鮮美食' },
+        { match: (s) => s.includes('美妝') || s.includes('心靈'), alias: '美妝保養' },
+        { match: (s) => s.includes('悅姿'), alias: '悅姿醫美' },
+      ];
+      for (const p of FUZZY_PATTERNS) {
+        if (p.match(cleanLower)) {
+          const targetMeta = KNOWN_ACCOUNTS[p.alias];
+          if (targetMeta) {
+            const found = accounts.find((a) => a.id === targetMeta.id);
+            if (found) { match = found; break; }
+          }
+        }
       }
     }
 
